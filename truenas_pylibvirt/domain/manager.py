@@ -7,6 +7,8 @@ import time
 from typing import Any
 from xml.etree import ElementTree
 
+import libvirt
+
 from .. import runtime
 from ..error import Error, DomainDoesNotExistError, is_no_domain_error, libvirt_errors_as_error
 from ..libvirtd.connection import Connection, DomainEvent, DomainState, VirDomainEvent
@@ -127,16 +129,38 @@ class DomainManager:
         self._destroy(libvirt_domain)
 
     def _destroy(self, libvirt_domain: Any) -> None:
-        try:
-            libvirt_domain.destroy()
-        except Exception:
-            if self.connection.domain_state(libvirt_domain) == DomainState.SHUTOFF:
-                # Sometimes `libvirt.libvirtError: Failed to read /sys/fs/cgroup/machine.slice/machine-lxc\x2d63139\x2d
-                # c39e9acf\x2d517a\x2d4105\x2d8c76\x2df2fcd666011d.scope/libvirt/cgroup.threads: No such device` occurs.
-                # The domain is really shutoff, so we don't care.
+        retries = 5
+        for attempt in range(1, retries + 1):
+            try:
+                libvirt_domain.destroy()
                 return
+            except Exception as e:
+                if self.connection.domain_state(libvirt_domain) == DomainState.SHUTOFF:
+                    # Sometimes `libvirt.libvirtError: Failed to read /sys/fs/cgroup/machine.slice/machine-lxc\x2d63139
+                    # \x2dc39e9acf\x2d517a\x2d4105\x2d8c76\x2df2fcd666011d.scope/libvirt/cgroup.threads: No such
+                    # device` occurs. The domain is really shutoff, so we don't care.
+                    return
 
-            raise
+                # libvirt's virCgroupKillPainfully signals the domain's cgroup in up to 15 iterations, with a 200ms
+                # sleep after each one. It sends SIGTERM in iteration 0 and SIGKILL in iteration 8, and only checks
+                # that tasks exist in the others. If a task is still there after iteration 14, the LXC driver fails
+                # with "Some processes refused to die".
+                # A killed task can still be exiting, for example waiting for ZFS I/O. Each destroy gives it another
+                # 15 iterations of 200ms (3s in total) to finish.
+                # A task that joins the cgroup after iteration 8 (for example, an nsexec shell), gets SIGKILL only from
+                # the next destroy. That's another reason to try multiple times.
+                if (
+                    attempt < retries
+                    and isinstance(e, libvirt.libvirtError)
+                    and e.get_error_code() == libvirt.VIR_ERR_INTERNAL_ERROR
+                    and "refused to die" in str(e)
+                ):
+                    logger.warning(
+                        "Domain %r is still running after destroy attempt %d: %s", libvirt_domain.name(), attempt, e,
+                    )
+                    continue
+
+                raise
 
     @libvirt_errors_as_error
     def reset(self, domain: BaseDomain) -> None:
