@@ -4,6 +4,7 @@ import contextlib
 from dataclasses import dataclass
 import os
 import pathlib
+import signal
 from typing import Any, Generator
 from xml.etree import ElementTree
 
@@ -15,7 +16,9 @@ from truenas_pynetif.address.netlink import netlink_route
 
 from ... import runtime
 from ...error import Error
+from ...libvirtd.connection import Connection
 from ..base.domain import BaseDomain
+from ..lifecycle import wait_for_shutdown
 from .configuration import ContainerDomainConfiguration
 from .xml import ContainerDomainXmlGenerator
 
@@ -134,6 +137,24 @@ class ContainerDomain(BaseDomain):
             with open(f"/proc/{pid}/task/{pid}/children") as f:
                 return int(f.read().split()[0])
         return None
+
+    def shutdown(self, connection: Connection, libvirt_domain: Any, shutdown_timeout: int) -> None:
+        comm = None
+        pid = self.pid()
+        if pid is not None:
+            with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+                with open(f"/proc/{pid}/comm") as f:
+                    comm = f.read().strip()
+
+        if comm == "systemd":
+            # systemd 258 and later versions have no initctl FIFO. The libvirt LXC driver ignores the shutdown request
+            # for a container that has no initctl FIFO.
+            # In order to shut down such a container one can send `SIGRTMIN+4` (systemd will start `poweroff.target`)
+            libvirt_domain.sendProcessSignal(1, signal.SIGRTMIN + 4, 0)
+            wait_for_shutdown(connection, libvirt_domain, shutdown_timeout)
+            return
+
+        super().shutdown(connection, libvirt_domain, shutdown_timeout)
 
     def undefine(self, libvirt_domain: Any) -> None:
         libvirt_domain.undefine()
