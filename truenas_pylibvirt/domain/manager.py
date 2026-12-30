@@ -109,19 +109,8 @@ class DomainManager:
     @libvirt_errors_as_error
     def shutdown(self, domain: BaseDomain, shutdown_timeout: int | None = None) -> None:
         libvirt_domain = self._libvirt_domain_for_stop(domain)
-
         shutdown_timeout = shutdown_timeout or domain.configuration.shutdown_timeout
-        # We wait for timeout seconds before initiating post stop activities for the vm
-        # This is done because the shutdown call above is non-blocking
-        while shutdown_timeout > 0 and self.connection.domain_state(libvirt_domain) == DomainState.RUNNING:
-            try:
-                # Retry shutting down as sometimes LXC driver ignores this request
-                libvirt_domain.shutdown()
-            except Exception:
-                pass
-
-            shutdown_timeout -= 1
-            time.sleep(1)
+        domain.shutdown(self.connection, libvirt_domain, shutdown_timeout)
 
     @libvirt_errors_as_error
     def destroy(self, domain: BaseDomain) -> None:

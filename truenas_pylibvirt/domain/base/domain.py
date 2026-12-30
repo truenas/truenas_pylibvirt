@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING, Any, Callable, Generator
 
 from .configuration import BaseDomainConfiguration
 from ...device.manager import DeviceManager
+from ...libvirtd.connection import Connection
+from ..lifecycle import wait_for_shutdown
 
 if TYPE_CHECKING:
     from ..container.domain import ContainerDomainContext
@@ -30,6 +32,10 @@ class BaseDomain:
 
     def pid(self) -> int | None:
         raise NotImplementedError
+
+    def shutdown(self, connection: Connection, libvirt_domain: Any, shutdown_timeout: int) -> None:
+        # Retry shutting down as sometimes LXC driver ignores this request
+        wait_for_shutdown(connection, libvirt_domain, shutdown_timeout, libvirt_domain.shutdown)
 
     def undefine(self, libvirt_domain: Any) -> None:
         raise NotImplementedError
